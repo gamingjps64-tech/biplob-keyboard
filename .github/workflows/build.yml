@@ -32,8 +32,8 @@ jobs:
                   applicationId "com.jamiul.biplobkeyboard"
                   minSdk 24
                   targetSdk 34
-                  versionCode 1
-                  versionName "1.0"
+                  versionCode 3
+                  versionName "1.2"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -117,8 +117,16 @@ jobs:
           cat > app/src/main/java/com/jamiul/biplobkeyboard/BiplobIME.java <<'END_OF_FILE'
           package com.jamiul.biplobkeyboard;
 
+          import android.content.res.ColorStateList;
+          import android.graphics.drawable.Drawable;
+          import android.graphics.drawable.GradientDrawable;
+          import android.graphics.drawable.RippleDrawable;
           import android.inputmethodservice.InputMethodService;
+          import android.os.Handler;
+          import android.os.Looper;
           import android.text.InputType;
+          import android.view.HapticFeedbackConstants;
+          import android.view.MotionEvent;
           import android.view.Gravity;
           import android.view.KeyEvent;
           import android.view.View;
@@ -126,6 +134,7 @@ jobs:
           import android.view.inputmethod.InputConnection;
           import android.widget.Button;
           import android.widget.LinearLayout;
+          import android.widget.ScrollView;
 
           public class BiplobIME extends InputMethodService {
               static final int EN = 0, PHONETIC = 1, BANGLA = 2;
@@ -133,11 +142,41 @@ jobs:
               private boolean shift = false, symbols = false, secret = false;
               private final StringBuilder roman = new StringBuilder();
               private LinearLayout root;
+              private boolean emoji = false;
+              private int emojiTab = 0;
+              static final String[] EMOJI_TABS = {"😀", "👍", "❤️", "🐱", "🍔", "⚽"};
+              static final String[] EMOJIS = {
+                  "😀 😃 😄 😁 😆 😅 🤣 😂 🙂 🙃 😉 😊 😇 🥰 😍 🤩 😘 😗 😚 😋 😛 😜 🤪 😝 🤑 🤗 🤭 🤫 🤔 🤐 😐 😑 😶 😏 😒 🙄 😬 😌 😔 😪 🤤 😴 😷 🤒 🤕 🤢 🥵 🥶 🥳 😎 🤓 😕 😟 🙁 😮 😲 😳 🥺 😨 😰 😥 😢 😭 😱 😖 😣 😞 😓 😩 😫 🥱 😤 😡 😠 🤬 😈 💀 💩 🤡 👻",
+                  "👍 👎 👌 ✌️ 🤞 🤟 🤘 🤙 👈 👉 👆 👇 ☝️ ✋ 🤚 🖐️ 🖖 👋 👏 🙌 👐 🤲 🤝 🙏 ✍️ 💪 👊 ✊ 🤛 🤜 👀 🧠 👶 👦 👧 👨 👩 👴 👵 🙋 🤷 🤦 🙇",
+                  "❤️ 🧡 💛 💚 💙 💜 🖤 🤍 🤎 💔 ❣️ 💕 💞 💓 💗 💖 💘 💝 💯 ✨ ⭐ 🌟 🔥 💥 🎉 🎊 🎁 🎂 🎈 🌹 🌸 🌺 🌻 🌷 ✅ ❌ ❓ ❗ 🌙 ☀️ 🌧️ 🌈",
+                  "🐱 🐶 🐭 🐹 🐰 🦊 🐻 🐼 🐨 🐯 🦁 🐮 🐷 🐸 🐵 🐔 🐧 🐦 🐤 🦆 🦅 🦉 🐺 🐗 🐴 🦄 🐝 🦋 🐌 🐞 🐜 🐢 🐍 🐙 🦐 🦀 🐠 🐟 🐬 🐳 🐘 🐐 🌳 🌴 🍀",
+                  "🍔 🍟 🍕 🌭 🥪 🍳 🍲 🍛 🍚 🍜 🍝 🍣 🍤 🍗 🍖 🥗 🍿 🍞 🥚 🧀 🍎 🍌 🍉 🍇 🍓 🍒 🥭 🍍 🥥 🍅 🥕 🌽 🌶️ 🥒 🍦 🍩 🍪 🍫 🍬 🍭 🍮 🍯 ☕ 🍵 🥤 🧃",
+                  "⚽ 🏏 🏀 🏈 🎾 🏐 🎱 🏓 🏸 🥊 🎮 🕹️ 🎲 🎯 🎸 🎤 🎧 🎬 📷 📱 💻 ⌚ 📺 💡 📚 ✏️ 💰 🚗 🚕 🚌 🏍️ 🚲 ✈️ 🚀 🚢 🏠 🕌 🏫 🏥 🇧🇩"};
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private View held;
+              private final Runnable repeat = new Runnable() {
+                  @Override public void run() {
+                      if (held == null || !held.isAttachedToWindow()) return;
+                      backspace();
+                      handler.postDelayed(this, 60);
+                  }
+              };
+
+              private void stopRepeat() {
+                  handler.removeCallbacks(repeat);
+                  held = null;
+              }
+
+              @Override public void onFinishInputView(boolean finishing) {
+                  stopRepeat();
+                  super.onFinishInputView(finishing);
+              }
 
               @Override public View onCreateInputView() {
                   root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackgroundColor(0xFF1F2A44);
+                  root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                      new int[]{0xFF10182F, 0xFF27406E, 0xFF4B2F6B, 0xFF14213D}));
                   root.setPadding(4, 8, 4, 8);
                   draw();
                   return root;
@@ -175,20 +214,66 @@ jobs:
               private void draw() {
                   root.removeAllViews();
                   String[] rows = rows();
-                  for (int r = 0; r < rows.length; r++) {
+                  if (emoji) drawEmoji();
+                  else for (int r = 0; r < rows.length; r++) {
                       LinearLayout row = row();
                       if (r == rows.length - 1 && !symbols) key(row, "⇧", 1.5f, v -> { shift = !shift; draw(); });
                       for (String s : rows[r].split(" ")) key(row, s, 1f, v -> type(s));
-                      if (r == rows.length - 1) key(row, "⌫", 1.5f, v -> backspace());
+                      if (r == rows.length - 1) repeatKey(key(row, "⌫", 1.5f, v -> backspace()));
                   }
                   LinearLayout row = row();
-                  key(row, symbols ? "ABC" : "?১২৩", 1.5f, v -> { commit(); symbols = !symbols; draw(); });
+                  key(row, symbols || emoji ? "ABC" : "?১২৩", 1.5f, v -> {
+                      commit(); symbols = !(symbols || emoji); emoji = false; draw(); });
+                  key(row, "😊", 1.2f, v -> { commit(); emoji = !emoji; symbols = false; draw(); });
                   key(row, mode == EN ? "EN" : mode == PHONETIC ? "ফোনে" : "বাংলা", 1.5f, v -> {
-                      commit(); mode = (mode + 1) % 3; shift = false; symbols = false; draw(); });
+                      commit(); mode = (mode + 1) % 3; shift = false; symbols = false; emoji = false; draw(); });
                   key(row, ",", 1f, v -> type(","));
-                  key(row, "Space", 4f, v -> type(" "));
+                  key(row, "Space", 3.2f, v -> type(" "));
                   key(row, mode == EN ? "." : "।", 1f, v -> type(mode == EN ? "." : "।"));
-                  key(row, "↵", 1.5f, v -> enter());
+                  if (emoji) repeatKey(key(row, "⌫", 1.5f, v -> backspace()));
+                  key(row, "↵", 1.5f, v -> enter()).setBackground(glass(true));
+              }
+
+              private void drawEmoji() {
+                  LinearLayout tabs = row();
+                  for (int i = 0; i < EMOJI_TABS.length; i++) {
+                      final int n = i;
+                      Button t = key(tabs, EMOJI_TABS[i], 1f, v -> { emojiTab = n; draw(); });
+                      if (n == emojiTab) t.setBackground(glass(true));
+                  }
+                  LinearLayout grid = new LinearLayout(this);
+                  grid.setOrientation(LinearLayout.VERTICAL);
+                  String[] all = EMOJIS[emojiTab].split(" ");
+                  for (int i = 0; i < all.length; i += 7) {
+                      LinearLayout line = new LinearLayout(this);
+                      for (int j = i; j < i + 7; j++) {
+                          if (j < all.length) {
+                              final String s = all[j];
+                              Button b = key(line, s, 1f, v -> type(s));
+                              b.setBackground(null);
+                              b.setTextSize(28);
+                          } else {
+                              line.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+                          }
+                      }
+                      grid.addView(line);
+                  }
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.addView(grid);
+                  root.addView(scroll, new LinearLayout.LayoutParams(-1, dp(176)));
+              }
+
+              private int dp(int v) {
+                  return (int) (v * getResources().getDisplayMetrics().density);
+              }
+
+              // frosted-glass look: see-through gradient, bright rim, soft ripple on press
+              private Drawable glass(boolean strong) {
+                  GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                      strong ? new int[]{0xCC7FD4FF, 0x995A8CFF} : new int[]{0x55FFFFFF, 0x1FFFFFFF});
+                  g.setCornerRadius(dp(13));
+                  g.setStroke(dp(1), 0x66FFFFFF);
+                  return new RippleDrawable(ColorStateList.valueOf(0x80FFFFFF), g, null);
               }
 
               private LinearLayout row() {
@@ -198,21 +283,46 @@ jobs:
                   return l;
               }
 
-              private void key(LinearLayout row, String label, float weight, View.OnClickListener click) {
+              // delete once on touch, then keep deleting while held
+              private void repeatKey(Button b) {
+                  b.setOnTouchListener((v, e) -> {
+                      int a = e.getActionMasked();
+                      if (a == MotionEvent.ACTION_DOWN) {
+                          stopRepeat();
+                          held = v;
+                          v.setPressed(true);
+                          vibrate(v);
+                          backspace();
+                          handler.postDelayed(repeat, 400);
+                      } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                          v.setPressed(false);
+                          stopRepeat();
+                      }
+                      return true;
+                  });
+              }
+
+              private void vibrate(View v) {
+                  v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+              }
+
+              private Button key(LinearLayout row, String label, float weight, View.OnClickListener click) {
                   Button b = new Button(this);
                   b.setText(label);
                   b.setAllCaps(false);
-                  b.setTextSize(18);
+                  b.setTextSize(23);
+                  b.setStateListAnimator(null);
                   b.setTextColor(0xFFFFFFFF);
-                  b.setBackgroundColor(0xFF31406A);
+                  b.setBackground(glass(false));
                   b.setPadding(0, 0, 0, 0);
                   b.setMinWidth(0);
                   b.setMinimumWidth(0);
-                  b.setOnClickListener(click);
-                  int h = (int) (50 * getResources().getDisplayMetrics().density);
+                  b.setOnClickListener(v -> { vibrate(v); click.onClick(v); });
+                  int h = dp(54);
                   LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, h, weight);
                   p.setMargins(3, 4, 3, 4);
                   row.addView(b, p);
+                  return b;
               }
 
               private void type(String s) {
