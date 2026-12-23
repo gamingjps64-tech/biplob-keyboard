@@ -1,0 +1,299 @@
+name: Build Biplob Keyboard
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Create project files
+        run: |
+          mkdir -p .
+          cat > settings.gradle <<'END_OF_FILE'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "BiplobKeyboard"
+          include ":app"
+          END_OF_FILE
+          mkdir -p app
+          cat > app/build.gradle <<'END_OF_FILE'
+          plugins { id "com.android.application" version "8.7.3" }
+          android {
+              namespace "com.jamiul.biplobkeyboard"
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.jamiul.biplobkeyboard"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+                  encoding "UTF-8"
+              }
+          }
+          END_OF_FILE
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'END_OF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="Biplob Keyboard" android:theme="@android:style/Theme.DeviceDefault.Light">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".BiplobIME" android:exported="true" android:permission="android.permission.BIND_INPUT_METHOD">
+                <intent-filter><action android:name="android.view.InputMethod"/></intent-filter>
+                <meta-data android:name="android.view.im" android:resource="@xml/method"/>
+              </service>
+            </application>
+          </manifest>
+          END_OF_FILE
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/method.xml <<'END_OF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <input-method xmlns:android="http://schemas.android.com/apk/res/android"/>
+          END_OF_FILE
+          mkdir -p app/src/main/java/com/jamiul/biplobkeyboard
+          cat > app/src/main/java/com/jamiul/biplobkeyboard/Phonetic.java <<'END_OF_FILE'
+          package com.jamiul.biplobkeyboard;
+
+          public class Phonetic {
+              static final String[][] CONS = {{"kkh","ক্ষ"},{"cch","চ্ছ"},{"chh","ছ"},{"kh","খ"},{"gh","ঘ"},{"Ng","ঙ"},{"NG","ঞ"},{"ch","চ"},{"jh","ঝ"},
+                  {"Th","ঠ"},{"Dh","ঢ"},{"th","থ"},{"dh","ধ"},{"ph","ফ"},{"bh","ভ"},{"sh","শ"},{"Sh","ষ"},{"Rh","ঢ়"},
+                  {"k","ক"},{"q","ক"},{"g","গ"},{"c","চ"},{"j","জ"},{"J","জ"},{"T","ট"},{"D","ড"},{"N","ণ"},{"t","ত"},{"d","দ"},{"n","ন"},
+                  {"p","প"},{"f","ফ"},{"b","ব"},{"v","ভ"},{"m","ম"},{"z","য"},{"Z","য"},{"r","র"},{"l","ল"},{"s","স"},{"S","শ"},{"h","হ"},
+                  {"R","ড়"},{"y","য়"},{"Y","য়"},{"x","ক্স"}};
+              // roman, full vowel, vowel sign
+              static final String[][] VOW = {{"rri","ঋ","ৃ"},{"OI","ঐ","ৈ"},{"oi","ঐ","ৈ"},{"OU","ঔ","ৌ"},{"ou","ঔ","ৌ"},{"ee","ঈ","ী"},{"oo","উ","ু"},
+                  {"a","আ","া"},{"A","আ","া"},{"i","ই","ি"},{"I","ঈ","ী"},{"u","উ","ু"},{"U","ঊ","ূ"},{"e","এ","ে"},{"E","এ","ে"},{"O","ও","ো"},{"o","অ",""}};
+              // consonant pairs that are joined automatically
+              static final String JOIN = " k+k k+t k+l k+r k+s g+r g+l g+n g+dh c+c c+chh j+j T+T D+D N+T N+D t+t t+th t+r d+d d+dh d+r d+bh dh+r "
+                  + "n+t n+th n+d n+dh n+n p+p p+t p+r p+l f+r f+l b+b b+d b+dh b+r b+l bh+r m+m m+p m+b m+bh m+r m+l l+l l+p l+k "
+                  + "s+k s+kh s+t s+th s+p s+n s+m s+r s+l sh+c sh+r sh+l Sh+T Sh+Th Sh+k Sh+p Sh+N h+r h+n ";
+
+              public static String convert(String in) {
+                  StringBuilder out = new StringBuilder();
+                  String last = null;   // consonant typed just before, if any
+                  int i = 0;
+                  while (i < in.length()) {
+                      if (last != null && in.startsWith("rr", i) && in.startsWith("rri", i)) { out.append("ৃ"); i += 3; last = null; continue; }
+                      if (in.startsWith("rr", i) && !in.startsWith("rri", i)) { out.append("র্"); i += 2; last = null; continue; }
+                      if (in.startsWith("ng", i)) { out.append("ং"); i += 2; last = null; continue; }
+                      String[] v = match(VOW, in, i);
+                      if (v != null) { out.append(last != null ? v[2] : v[1]); i += v[0].length(); last = null; continue; }
+                      if (last != null && (in.charAt(i) == 'y' || in.charAt(i) == 'w')) {
+                          out.append(in.charAt(i) == 'y' ? "্য" : "্ব"); i++; continue;
+                      }
+                      String[] c = match(CONS, in, i);
+                      if (c != null) {
+                          if (last != null && JOIN.contains(" " + last + "+" + c[0] + " ")) out.append("্");
+                          out.append(c[1]); last = c[0]; i += c[0].length(); continue;
+                      }
+                      if (in.charAt(i) == 'w') out.append("ও"); else out.append(in.charAt(i));
+                      i++; last = null;
+                  }
+                  return out.toString();
+              }
+
+              static String[] match(String[][] table, String s, int i) {
+                  for (String[] row : table) if (s.startsWith(row[0], i)) return row;
+                  return null;
+              }
+          }
+          END_OF_FILE
+          mkdir -p app/src/main/java/com/jamiul/biplobkeyboard
+          cat > app/src/main/java/com/jamiul/biplobkeyboard/BiplobIME.java <<'END_OF_FILE'
+          package com.jamiul.biplobkeyboard;
+
+          import android.inputmethodservice.InputMethodService;
+          import android.text.InputType;
+          import android.view.Gravity;
+          import android.view.KeyEvent;
+          import android.view.View;
+          import android.view.inputmethod.EditorInfo;
+          import android.view.inputmethod.InputConnection;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+
+          public class BiplobIME extends InputMethodService {
+              static final int EN = 0, PHONETIC = 1, BANGLA = 2;
+              private int mode = PHONETIC;
+              private boolean shift = false, symbols = false, secret = false;
+              private final StringBuilder roman = new StringBuilder();
+              private LinearLayout root;
+
+              @Override public View onCreateInputView() {
+                  root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(0xFF1F2A44);
+                  root.setPadding(4, 8, 4, 8);
+                  draw();
+                  return root;
+              }
+
+              @Override public void onStartInput(EditorInfo info, boolean restarting) {
+                  super.onStartInput(info, restarting);
+                  roman.setLength(0);
+                  int cls = info.inputType & InputType.TYPE_MASK_CLASS;
+                  int var = info.inputType & InputType.TYPE_MASK_VARIATION;
+                  secret = var == InputType.TYPE_TEXT_VARIATION_PASSWORD || var == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+                        || var == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
+                  symbols = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE;
+                  if (root != null) draw();
+              }
+
+              @Override public void onUpdateSelection(int os, int oe, int ns, int ne, int cs, int ce) {
+                  super.onUpdateSelection(os, oe, ns, ne, cs, ce);
+                  // cursor moved away from the word being typed
+                  if (roman.length() > 0 && (ns != ce || ne != ce)) commit();
+              }
+
+              private String[] rows() {
+                  if (symbols) return new String[]{
+                      mode == EN ? "1 2 3 4 5 6 7 8 9 0" : "১ ২ ৩ ৪ ৫ ৬ ৭ ৮ ৯ ০",
+                      "@ # ৳ $ % & - + ( )", "* \" ' : ; ! ? / =", "_ < > [ ] । ।।"};
+                  if (mode == BANGLA) return shift ? new String[]{
+                      "অ আ ই ঈ উ ঊ ঋ এ ঐ ও ঔ", "খ ঘ ছ ঝ ঠ ঢ থ ধ ফ ভ", "ঙ ঞ ণ ষ ড় ঢ় য় ৎ ং ঃ", "ঁ ৃ ৈ ৌ ূ ী"} : new String[]{
+                      "া ি ী ু ূ ে ৈ ো ৌ ্", "ক গ চ জ ট ড ত দ প ব", "ন ম য র ল শ স হ ং ঁ", "খ ছ থ ধ ভ ফ"};
+                  String[] q = {"q w e r t y u i o p", "a s d f g h j k l", "z x c v b n m"};
+                  if (shift) for (int i = 0; i < q.length; i++) q[i] = q[i].toUpperCase(java.util.Locale.ROOT);
+                  return q;
+              }
+
+              private void draw() {
+                  root.removeAllViews();
+                  String[] rows = rows();
+                  for (int r = 0; r < rows.length; r++) {
+                      LinearLayout row = row();
+                      if (r == rows.length - 1 && !symbols) key(row, "⇧", 1.5f, v -> { shift = !shift; draw(); });
+                      for (String s : rows[r].split(" ")) key(row, s, 1f, v -> type(s));
+                      if (r == rows.length - 1) key(row, "⌫", 1.5f, v -> backspace());
+                  }
+                  LinearLayout row = row();
+                  key(row, symbols ? "ABC" : "?১২৩", 1.5f, v -> { commit(); symbols = !symbols; draw(); });
+                  key(row, mode == EN ? "EN" : mode == PHONETIC ? "ফোনে" : "বাংলা", 1.5f, v -> {
+                      commit(); mode = (mode + 1) % 3; shift = false; symbols = false; draw(); });
+                  key(row, ",", 1f, v -> type(","));
+                  key(row, "Space", 4f, v -> type(" "));
+                  key(row, mode == EN ? "." : "।", 1f, v -> type(mode == EN ? "." : "।"));
+                  key(row, "↵", 1.5f, v -> enter());
+              }
+
+              private LinearLayout row() {
+                  LinearLayout l = new LinearLayout(this);
+                  l.setGravity(Gravity.CENTER);
+                  root.addView(l);
+                  return l;
+              }
+
+              private void key(LinearLayout row, String label, float weight, View.OnClickListener click) {
+                  Button b = new Button(this);
+                  b.setText(label);
+                  b.setAllCaps(false);
+                  b.setTextSize(18);
+                  b.setTextColor(0xFFFFFFFF);
+                  b.setBackgroundColor(0xFF31406A);
+                  b.setPadding(0, 0, 0, 0);
+                  b.setMinWidth(0);
+                  b.setMinimumWidth(0);
+                  b.setOnClickListener(click);
+                  int h = (int) (50 * getResources().getDisplayMetrics().density);
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, h, weight);
+                  p.setMargins(3, 4, 3, 4);
+                  row.addView(b, p);
+              }
+
+              private void type(String s) {
+                  InputConnection ic = getCurrentInputConnection();
+                  if (ic == null) return;
+                  if (mode == PHONETIC && !secret && !symbols && s.matches("[A-Za-z]")) {
+                      roman.append(s);
+                      ic.setComposingText(Phonetic.convert(roman.toString()), 1);
+                  } else {
+                      commit();
+                      ic.commitText(s, 1);
+                  }
+                  if (shift && mode != BANGLA) { shift = false; draw(); }
+              }
+
+              private void commit() {
+                  InputConnection ic = getCurrentInputConnection();
+                  if (ic != null && roman.length() > 0) ic.finishComposingText();
+                  roman.setLength(0);
+              }
+
+              private void backspace() {
+                  InputConnection ic = getCurrentInputConnection();
+                  if (ic == null) return;
+                  if (roman.length() > 0) {
+                      roman.setLength(roman.length() - 1);
+                      ic.setComposingText(Phonetic.convert(roman.toString()), 1);
+                      if (roman.length() == 0) ic.finishComposingText();
+                  } else {
+                      sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL);
+                  }
+              }
+
+              private void enter() {
+                  commit();
+                  if (!sendDefaultEditorAction(true)) sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
+              }
+          }
+          END_OF_FILE
+          mkdir -p app/src/main/java/com/jamiul/biplobkeyboard
+          cat > app/src/main/java/com/jamiul/biplobkeyboard/MainActivity.java <<'END_OF_FILE'
+          package com.jamiul.biplobkeyboard;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.inputmethod.InputMethodManager;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          public class MainActivity extends Activity {
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  LinearLayout l = new LinearLayout(this);
+                  l.setOrientation(LinearLayout.VERTICAL);
+                  l.setPadding(48, 48, 48, 48);
+                  TextView t = new TextView(this);
+                  t.setTextSize(18);
+                  t.setText("বিপ্লব কিবোর্ড\nতৈরি: Jamiul Biplob\n\n১) নিচের প্রথম বোতামে কিবোর্ডটি চালু করুন\n২) দ্বিতীয় বোতামে কিবোর্ডটি বেছে নিন\n৩) নিচের বাক্সে লিখে দেখুন\n");
+                  l.addView(t);
+                  Button a = new Button(this);
+                  a.setText("১. কিবোর্ড চালু করুন");
+                  a.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)));
+                  l.addView(a);
+                  Button c = new Button(this);
+                  c.setText("২. কিবোর্ড বেছে নিন");
+                  c.setOnClickListener(v -> ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker());
+                  l.addView(c);
+                  EditText e = new EditText(this);
+                  e.setHint("এখানে লিখুন: ami bangla likhi");
+                  l.addView(e);
+                  setContentView(l);
+              }
+          }
+          END_OF_FILE
+      - name: Build APK
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BiplobKeyboard-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
