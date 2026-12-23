@@ -32,8 +32,8 @@ jobs:
                   applicationId "com.jamiul.biplobkeyboard"
                   minSdk 24
                   targetSdk 34
-                  versionCode 3
-                  versionName "1.2"
+                  versionCode 4
+                  versionName "2.0"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -46,13 +46,14 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'END_OF_FILE'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <application android:label="Biplob Keyboard" android:theme="@android:style/Theme.DeviceDefault.Light">
+            <application android:label="Biplob Keyboard" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
                   <category android:name="android.intent.category.LAUNCHER"/>
                 </intent-filter>
               </activity>
+              <activity android:name=".ThemeActivity" android:exported="false"/>
               <service android:name=".BiplobIME" android:exported="true" android:permission="android.permission.BIND_INPUT_METHOD">
                 <intent-filter><action android:name="android.view.InputMethod"/></intent-filter>
                 <meta-data android:name="android.view.im" android:resource="@xml/method"/>
@@ -117,10 +118,10 @@ jobs:
           cat > app/src/main/java/com/jamiul/biplobkeyboard/BiplobIME.java <<'END_OF_FILE'
           package com.jamiul.biplobkeyboard;
 
-          import android.content.res.ColorStateList;
           import android.graphics.drawable.Drawable;
-          import android.graphics.drawable.GradientDrawable;
-          import android.graphics.drawable.RippleDrawable;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.res.Configuration;
           import android.inputmethodservice.InputMethodService;
           import android.os.Handler;
           import android.os.Looper;
@@ -142,6 +143,31 @@ jobs:
               private boolean shift = false, symbols = false, secret = false;
               private final StringBuilder roman = new StringBuilder();
               private LinearLayout root;
+              private Theme theme;
+              private final SharedPreferences.OnSharedPreferenceChangeListener themeListener = (p, key) -> {
+                  if (root != null) draw();
+              };
+
+              @Override public void onCreate() {
+                  super.onCreate();
+                  Ui.prefs(this).registerOnSharedPreferenceChangeListener(themeListener);
+              }
+
+              @Override public void onDestroy() {
+                  Ui.prefs(this).unregisterOnSharedPreferenceChangeListener(themeListener);
+                  super.onDestroy();
+              }
+
+              // runs when the phone switches between light and dark
+              @Override public void onConfigurationChanged(Configuration config) {
+                  super.onConfigurationChanged(config);
+                  if (root != null) draw();
+              }
+
+              @Override public void onStartInputView(EditorInfo info, boolean restarting) {
+                  super.onStartInputView(info, restarting);
+                  if (root != null) draw();
+              }
               private boolean emoji = false;
               private int emojiTab = 0;
               static final String[] EMOJI_TABS = {"😀", "👍", "❤️", "🐱", "🍔", "⚽"};
@@ -175,8 +201,6 @@ jobs:
               @Override public View onCreateInputView() {
                   root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                      new int[]{0xFF10182F, 0xFF27406E, 0xFF4B2F6B, 0xFF14213D}));
                   root.setPadding(4, 8, 4, 8);
                   draw();
                   return root;
@@ -213,6 +237,11 @@ jobs:
 
               private void draw() {
                   root.removeAllViews();
+                  theme = Ui.theme(this);
+                  root.setBackground(Ui.background(theme));
+                  if (getWindow() != null && getWindow().getWindow() != null)
+                      Ui.systemBars(getWindow().getWindow(), theme);
+                  drawToolbar();
                   String[] rows = rows();
                   if (emoji) drawEmoji();
                   else for (int r = 0; r < rows.length; r++) {
@@ -231,7 +260,26 @@ jobs:
                   key(row, "Space", 3.2f, v -> type(" "));
                   key(row, mode == EN ? "." : "।", 1f, v -> type(mode == EN ? "." : "।"));
                   if (emoji) repeatKey(key(row, "⌫", 1.5f, v -> backspace()));
-                  key(row, "↵", 1.5f, v -> enter()).setBackground(glass(true));
+                  Button go = key(row, "↵", 1.5f, v -> enter());
+                  go.setBackground(glass(true));
+                  go.setTextColor(theme.onAccent);
+              }
+
+              private void drawToolbar() {
+                  String[] names = {"🌓 Auto", "☀️ Light", "🌙 Dark"};
+                  int choice = Ui.prefs(this).getInt(Theme.KEY, Theme.SYSTEM);
+                  LinearLayout bar = row();
+                  Button mode = key(bar, names[choice], 1f, v ->
+                      Ui.prefs(this).edit().putInt(Theme.KEY, (choice + 1) % 3).apply());
+                  Button settings = key(bar, "⚙️ Theme Settings", 1.6f, v -> {
+                      commit();
+                      startActivity(new Intent(this, ThemeActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                  });
+                  for (Button b : new Button[]{mode, settings}) {
+                      b.setTextSize(14);
+                      b.setTextColor(theme.subText);
+                      b.getLayoutParams().height = dp(40);
+                  }
               }
 
               private void drawEmoji() {
@@ -239,7 +287,7 @@ jobs:
                   for (int i = 0; i < EMOJI_TABS.length; i++) {
                       final int n = i;
                       Button t = key(tabs, EMOJI_TABS[i], 1f, v -> { emojiTab = n; draw(); });
-                      if (n == emojiTab) t.setBackground(glass(true));
+                      if (n == emojiTab) { t.setBackground(glass(true)); t.setTextColor(theme.onAccent); }
                   }
                   LinearLayout grid = new LinearLayout(this);
                   grid.setOrientation(LinearLayout.VERTICAL);
@@ -267,13 +315,8 @@ jobs:
                   return (int) (v * getResources().getDisplayMetrics().density);
               }
 
-              // frosted-glass look: see-through gradient, bright rim, soft ripple on press
               private Drawable glass(boolean strong) {
-                  GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                      strong ? new int[]{0xCC7FD4FF, 0x995A8CFF} : new int[]{0x55FFFFFF, 0x1FFFFFFF});
-                  g.setCornerRadius(dp(13));
-                  g.setStroke(dp(1), 0x66FFFFFF);
-                  return new RippleDrawable(ColorStateList.valueOf(0x80FFFFFF), g, null);
+                  return Ui.shape(this, theme, strong ? theme.accent : theme.keyTop, strong ? theme.accent : theme.keyBottom, 13);
               }
 
               private LinearLayout row() {
@@ -312,8 +355,9 @@ jobs:
                   b.setAllCaps(false);
                   b.setTextSize(23);
                   b.setStateListAnimator(null);
-                  b.setTextColor(0xFFFFFFFF);
-                  b.setBackground(glass(false));
+                  b.setTextColor(theme.text);
+                  boolean fn = label.equals("⇧") || label.equals("⌫") || label.equals("ABC") || label.equals("?১২৩");
+                  b.setBackground(fn ? Ui.shape(this, theme, theme.fnKey, theme.fnKey, 13) : glass(false));
                   b.setPadding(0, 0, 0, 0);
                   b.setMinWidth(0);
                   b.setMinimumWidth(0);
@@ -330,80 +374,4 @@ jobs:
                   if (ic == null) return;
                   if (mode == PHONETIC && !secret && !symbols && s.matches("[A-Za-z]")) {
                       roman.append(s);
-                      ic.setComposingText(Phonetic.convert(roman.toString()), 1);
-                  } else {
-                      commit();
-                      ic.commitText(s, 1);
-                  }
-                  if (shift && mode != BANGLA) { shift = false; draw(); }
-              }
-
-              private void commit() {
-                  InputConnection ic = getCurrentInputConnection();
-                  if (ic != null && roman.length() > 0) ic.finishComposingText();
-                  roman.setLength(0);
-              }
-
-              private void backspace() {
-                  InputConnection ic = getCurrentInputConnection();
-                  if (ic == null) return;
-                  if (roman.length() > 0) {
-                      roman.setLength(roman.length() - 1);
-                      ic.setComposingText(Phonetic.convert(roman.toString()), 1);
-                      if (roman.length() == 0) ic.finishComposingText();
-                  } else {
-                      sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL);
-                  }
-              }
-
-              private void enter() {
-                  commit();
-                  if (!sendDefaultEditorAction(true)) sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
-              }
-          }
-          END_OF_FILE
-          mkdir -p app/src/main/java/com/jamiul/biplobkeyboard
-          cat > app/src/main/java/com/jamiul/biplobkeyboard/MainActivity.java <<'END_OF_FILE'
-          package com.jamiul.biplobkeyboard;
-
-          import android.app.Activity;
-          import android.content.Intent;
-          import android.os.Bundle;
-          import android.provider.Settings;
-          import android.view.inputmethod.InputMethodManager;
-          import android.widget.Button;
-          import android.widget.EditText;
-          import android.widget.LinearLayout;
-          import android.widget.TextView;
-
-          public class MainActivity extends Activity {
-              @Override protected void onCreate(Bundle b) {
-                  super.onCreate(b);
-                  LinearLayout l = new LinearLayout(this);
-                  l.setOrientation(LinearLayout.VERTICAL);
-                  l.setPadding(48, 48, 48, 48);
-                  TextView t = new TextView(this);
-                  t.setTextSize(18);
-                  t.setText("বিপ্লব কিবোর্ড\nতৈরি: Jamiul Biplob\n\n১) নিচের প্রথম বোতামে কিবোর্ডটি চালু করুন\n২) দ্বিতীয় বোতামে কিবোর্ডটি বেছে নিন\n৩) নিচের বাক্সে লিখে দেখুন\n");
-                  l.addView(t);
-                  Button a = new Button(this);
-                  a.setText("১. কিবোর্ড চালু করুন");
-                  a.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)));
-                  l.addView(a);
-                  Button c = new Button(this);
-                  c.setText("২. কিবোর্ড বেছে নিন");
-                  c.setOnClickListener(v -> ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker());
-                  l.addView(c);
-                  EditText e = new EditText(this);
-                  e.setHint("এখানে লিখুন: ami bangla likhi");
-                  l.addView(e);
-                  setContentView(l);
-              }
-          }
-          END_OF_FILE
-      - name: Build APK
-        run: gradle :app:assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
-        with:
-          name: BiplobKeyboard-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+       
